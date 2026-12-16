@@ -6,10 +6,24 @@ begin
       and relkind='r' and relrowsecurity and relforcerowsecurity)<>17 then
     raise exception 'expected 17 RLS tables';
   end if;
-  if not exists(select from pg_policies where schemaname='storage' and tablename='objects'
-     and policyname='mixart_no_browser_objects' and permissive='RESTRICTIVE'
-     and roles @> array['anon','authenticated']::name[] and cmd='ALL') then
-    raise exception 'Storage policy missing';
+  if (select count(*) from pg_proc where pronamespace='mixart_private'::regnamespace)<>26
+     or (select count(*) from pg_type where typnamespace='mixart_private'::regnamespace and typtype='d')<>4
+     or (select count(*) from pg_constraint where connamespace='mixart_private'::regnamespace and contype='p')<>17
+     or (select count(*) from pg_constraint where connamespace='mixart_private'::regnamespace and contype='f')<>44
+     or (select count(*) from pg_constraint where connamespace='mixart_private'::regnamespace and contype='c')<>88
+     or (select count(*) from pg_constraint where connamespace='mixart_private'::regnamespace and contype='u')<>22
+     or exists(select from pg_constraint where connamespace='mixart_private'::regnamespace and not convalidated)
+     or not exists(select from pg_constraint where conrelid='mixart_private.staff'::regclass
+        and contype='f' and confrelid='auth.users'::regclass)
+     or (select count(*) from pg_trigger g join pg_class c on g.tgrelid=c.oid
+         where c.relnamespace='mixart_private'::regnamespace and not g.tgisinternal and g.tgenabled='O')<>21 then
+    raise exception 'unexpected functions, domains, constraints or triggers';
+  end if;
+  if (select count(*) from pg_index i join pg_class c on c.oid=i.indexrelid
+      where c.relnamespace='mixart_private'::regnamespace and i.indisvalid and i.indisunique
+      and c.relname in ('active_pickup','one_access','one_accepted','one_proposed',
+                        'open_invoice','payment_reference'))<>6 then
+    raise exception 'missing unique indexes';
   end if;
   foreach r in array array['anon','authenticated','authenticator','service_role'] loop
     if has_schema_privilege(r,'mixart_private','USAGE') or exists(
@@ -33,7 +47,8 @@ begin
   end loop;
   for f in select oid,proname,proowner,prosecdef,proconfig from pg_proc
            where pronamespace='mixart_private'::regnamespace loop
-    if f.prosecdef and (pg_get_userbyid(f.proowner) not in ('mixart_executor','mixart_validator')
+    if f.prosecdef and (pg_get_userbyid(f.proowner) <>
+        case when f.proname in ('validate_manifest','validate_order') then 'mixart_validator' else 'mixart_executor' end
         or not coalesce(f.proconfig @> array['search_path=pg_catalog, mixart_private, pg_temp'],false)) then
       raise exception 'definer owner or search_path: %',f.proname; end if;
     if has_function_privilege('mixart_scheduler',f.oid,'EXECUTE')<>(f.proname='process_deadline')
@@ -44,7 +59,12 @@ begin
       raise exception 'wrong function grant: %',f.proname;
     end if;
   end loop;
-  if not has_schema_privilege('mixart_executor','auth','USAGE')
-     or not has_function_privilege('mixart_executor','auth.uid()','EXECUTE') then
-    raise exception 'executor cannot resolve Auth subject'; end if;
+  if (select count(*) from pg_proc where pronamespace='mixart_private'::regnamespace and prosecdef)<>16 then
+    raise exception 'unexpected number of restricted functions';
+  end if;
+  if (select count(*) from pg_policies where schemaname='mixart_private' and tablename='staff'
+      and policyname in ('own_staff','lock_staff') and roles=array['mixart_executor']::name[]
+      and qual like '%request.jwt.claim.sub%' and qual like '%request.jwt.claims%')<>2 then
+    raise exception 'expected both restricted staff policies';
+  end if;
 end $check$;

@@ -19,7 +19,7 @@ declare
 begin
   if (select count(*) from auth.users)<>2
      or (obj_description('mixart_private'::regnamespace,'pg_namespace')::jsonb->>'variant')
-           is distinct from 'mixart-cloud-1.2.2' then raise exception 'not a fresh test project'; end if;
+           is distinct from 'mixart-cloud-1.2.4' then raise exception 'not a fresh test project'; end if;
   for t in select oid from pg_class where relnamespace='mixart_private'::regnamespace and relkind='r' loop
     execute format('select exists(select from %s)',t) into occupied;
     if occupied then raise exception 'nonempty project, stop'; end if;
