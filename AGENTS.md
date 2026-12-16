@@ -15,3 +15,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+## Mixart V1
+
+При каждом задании соблюдай [правила проекта](docs/AGENT_RULES.md), сверяйся с [требованиями](docs/REQUIREMENTS.md) и [дорожной картой](docs/ROADMAP.md). Сохраняй существующий Next.js + Supabase Starter Kit. Выполняй только порученный этап, используй синтетические данные и фиксируй результаты проверок в docs/CHANGELOG.md.

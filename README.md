@@ -1,3 +1,11 @@
+# Mixart V1
+
+Сервис заказов для университетской полиграфии. Завершён этап 0 — ревизия стартового проекта Next.js + Supabase. Продуктовые модули и миграции пока не реализованы. Для разработки допустимы только синтетические данные.
+
+[Документация](docs/README.md) · [Требования](docs/REQUIREMENTS.md) · [Архитектура](docs/ARCHITECTURE.md) · [Этапы](docs/ROADMAP.md) · [Результаты проверок](docs/CHANGELOG.md)
+
+Ниже сохранена инструкция Starter Kit. Публикация Mixart требует отдельного согласования.
+
 <a href="https://demo-nextjs-with-supabase.vercel.app/">
   <img alt="Next.js and Supabase Starter Kit - the fastest way to build apps with Next.js and Supabase" src="https://demo-nextjs-with-supabase.vercel.app/opengraph-image.png">
   <h1 align="center">Next.js and Supabase Starter Kit</h1>
