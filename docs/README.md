@@ -8,6 +8,7 @@
 - [ACCESS_MATRIX.md](ACCESS_MATRIX.md) — права сотрудников, клиентов и процессов.
 - [STATE_MACHINE.md](STATE_MACHINE.md) — переходы, деньги и хранение документов.
 - [MIGRATIONS.md](MIGRATIONS.md) — изолированная проверка SQL и восстановление тестовой среды.
+- [CLOUD_TESTING.md](CLOUD_TESTING.md) — подготовка проверки на облачном Supabase без Docker, границы разрешений и порядок очистки.
 - [DESIGN.md](DESIGN.md) — клиент, оператор, табло, RU/KK.
 - [SECURITY.md](SECURITY.md) — доступ, загрузки, очистка, условия запуска.
 - [TEST_CASES.md](TEST_CASES.md) — ожидаемые сценарии для тестов, не результаты.
