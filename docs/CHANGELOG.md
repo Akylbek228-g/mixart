@@ -1,5 +1,11 @@
 # История проекта Mixart
 
+## 2026-12-17 — этап 0.1, стабилизация конфигурации
+- ESLint исключает .next, out, build, coverage и next-env.d.ts. Сохранены правила Next.js и TypeScript. eslint-config-next 15.3.1 поддерживает ESLint 9 и работает через FlatCompat на текущих исходниках. Зависимости не менялись.
+- tailwindcss-animate подключён через import. При cacheComponents явно задано partialPrefetching: false для сохранения прежнего поведения Next.js 16.5.2. Предупреждение исчезло.
+- `npm run lint`, `npx tsc --noEmit --incremental false`, `git diff --check` и `git check-ignore .env.local` прошли.
+- Первый `npm run build` завершился с кодом 1. Turbopack не смог подключиться к fonts.googleapis.com для загрузки Geist из app/layout.tsx (`Failed to fetch Geist from Google Fonts.`). Повтор с доступом к сети прошёл с кодом 0, сгенерировано 14/14 страниц.
+
 ## 2026-12-17 — этап 0, ревизия
 - Сверены спецификация, App Router, Supabase SSR/Auth, конфигурация, scripts и lockfile. Обновлены AGENTS.md и README.md. Файл окружения существует и игнорируется Git, содержимое не читалось.
 - `tsc --noEmit --incremental false` прошёл. `npm run lint` включил .next и выдал 7597 ошибок и 55 предупреждений. Без .next и next-env.d.ts осталась одна ошибка `no-require-imports` в tailwind.config.ts:62.
