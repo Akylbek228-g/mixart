@@ -1,5 +1,11 @@
 # История проекта Mixart
 
+## 2026-12-17 — этап 1.2.6, подготовка постоянной установки
+- Владелец выполнил dashboard_rehearsal.sql в mixart-dev. Получены CORE_OK, rls_tables = 17, functions = 26, foreign_keys = 44, mixart_roles = 4. При auth_usage_grant = false, uid_grant = false и storage_owner_rights = false политика получила DDL_OK.
+- Владелец отдельно выполнил after_rollback.sql. Значения baseline_ok, schema_absent, roles_absent, cli_history_absent и storage_rls равны true. Получены object_policies = 0, auth_count = 1, bucket_count = 0, object_count = 0, auth_triggers = 0 и public_relations = 0. Результаты внесены в [облачный протокол](CLOUD_TESTING.md).
+- [Генератор](../supabase/cloud/plan.mjs) сверяет SHA-256 репетиции. Подготовлены [атомарная установка](../supabase/cloud/dashboard_install.sql) с обязательной политикой Storage, записью и проверкой версий и SHA-256, [проверка только для чтения](../supabase/cloud/after_install.sql) и [инструкция](DASHBOARD_INSTALL.md) по созданию приватного bucket и последующим тестам. Исходные миграции и файл репетиции сохранены.
+- Локально проверены повторная генерация, все три исходных и три облачных хеша, внешний SQL парсером PostgreSQL 17, границы транзакций, ссылки документации, ESLint, TypeScript и git diff --check. Парсинг не исполняет PL/pgSQL. Codex не подключался к БД и не выполнял SQL. Постоянное применение, создание bucket и интеграционные проверки ещё предстоят.
+
 ## 2026-12-17 — этап 1.2.4, совместимость с облачным Supabase
 - Владелец вручную выполнил пять запросов preflight в mixart-dev. PostgreSQL 17.12, БД и роль postgres. CREATEROLE, BYPASSRLS, CREATE схемы, REFERENCES на auth.users, USAGE и RLS Storage доступны. auth_usage_grant, uid_grant, storage_owner_rights отсутствуют. Auth, auth.uid() и Storage присутствуют. Один пользователь Auth, нет пользовательских триггеров Auth, bucket, объектов, политик storage.objects, публичных отношений и коллизий, схемы или ролей Mixart и истории CLI. Атрибуты четырёх системных ролей приведены в [протоколе](CLOUD_TESTING.md).
 - Исходные миграции сохранены. В облачном генераторе исключены обе попытки делегирования прав на Auth, проверяются два согласованных локальных значения проверенного субъекта. В пакете установки политика Storage обязательна. Только репетиция отдельно диагностирует отказ PostgreSQL 42501 на её создание.

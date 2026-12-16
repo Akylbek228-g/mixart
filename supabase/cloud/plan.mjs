@@ -39,8 +39,7 @@ const coreChecks = source("./checks.sql");
 const storageCheck = source("./storage-check.sql");
 const checks = coreChecks + storageCheck;
 
-// The Dashboard file is never used for installation. Only the transactional
-// Storage policy probe may report a permission denial without aborting the core.
+// Only the rehearsal may report a blocked Storage policy without aborting the core.
 const split = bodies[2].indexOf("-- Restrictive policy");
 if (split < 0 || !bodies[2].slice(split).includes("create policy mixart_no_browser_objects"))
   throw Error("Missing Storage policy");
@@ -55,23 +54,63 @@ ${bodies[2].slice(split)}
   end;
   perform set_config('mixart.rehearsal_storage','DDL_OK',true);
 end $probe$;`;
+const report = source("./dashboard-report.sql");
+const preconditions = [
+  "begin;", "set local search_path = pg_catalog;", source("./baseline.sql"), source("./dashboard-pre.sql"),
+];
 const dashboard = [
   "-- MIXART 1.2.4 / SQL Editor / mixart-dev only. Run the whole file, never a selection.",
   "-- Rehearsal only. Never change the final ROLLBACK.",
-  "begin;", "set local search_path = pg_catalog;", source("./baseline.sql"),
-  source("./dashboard-pre.sql"), ...bodies.slice(0,2), bodies[2].slice(0,split).trimEnd(),
+  ...preconditions, ...bodies.slice(0,2), bodies[2].slice(0,split).trimEnd(),
   coreChecks, policyProbe,
   storageCheck.replace("  if not exists", "  if current_setting('mixart.rehearsal_storage')='DDL_OK' and not exists"),
-  source("./dashboard-report.sql"), "rollback;\n",
+  report, "rollback;\n",
 ].join("\n");
 if (/^\s*\\|\b(commit|savepoint|abort)\b|\bend\s+transaction\b/im.test(dashboard)
     || dashboard.match(/^\s*begin;/gim)?.length !== 1
     || dashboard.match(/\brollback\s*;/gi)?.length !== 1 || !dashboard.endsWith("rollback;\n"))
   throw Error("Unsafe Dashboard transaction");
+// Keep the reviewed rehearsal and its denial test as the source of truth.
+if (hash(dashboard) !== "31c37a153638b1c2ebdbc59b5b8cf5e9162c877f85131b5630017c17ea026564")
+  throw Error("Dashboard rehearsal changed. Review and rehearse before preparing installation.");
+const notice = report.indexOf("  raise notice 'CORE_OK,");
+if (notice < 0 || !report.includes("end $deny$;\n\nset constraints all immediate;"))
+  throw Error("Unexpected staff denial probe");
+const deny = report.slice(0,notice) + "end $deny$;\nset constraints all immediate;";
+const stamp = "comment on schema mixart_private is '" + manifest + "';";
+const verifyStamp = `do $ledger$
+begin
+  if obj_description('mixart_private'::regnamespace,'pg_namespace') is distinct from '${manifest}' then
+    raise exception 'missing or different migration manifest';
+  end if;
+  if not exists(select from pg_class where oid='storage.objects'::regclass and relrowsecurity)
+     or (select count(*) from pg_policies where schemaname='storage' and tablename='objects')<>1 then
+    raise exception 'unexpected Storage RLS or policy count';
+  end if;
+end $ledger$;`;
+const install = [
+  "-- MIXART 1.2.6 / PERMANENT / mixart-dev only. Verify project ref before running once.",
+  "-- Run the ENTIRE file. On error or lost response stop and check state separately.",
+  ...preconditions, ...bodies, checks, deny, stamp, verifyStamp, "commit;\n",
+].join("\n");
+if (/^\s*\\|\b(rollback|savepoint|abort|prepare transaction|end transaction|rehearsal_storage|BLOCKED_42501)\b/im.test(install)
+    || install.match(/^\s*begin;/gim)?.length !== 1
+    || install.match(/\bcommit\s*;/gi)?.length !== 1 || !install.endsWith("commit;\n")
+    || install.match(/^create policy mixart_no_browser_objects /gim)?.length !== 1)
+  throw Error("Unsafe installation transaction");
+const after = [
+  "-- MIXART 1.2.6 / mixart-dev / run separately before and after creating the bucket.",
+  "begin isolation level repeatable read read only;", "set local search_path = pg_catalog;",
+  checks, verifyStamp, source("./install-report.sql"), "commit;\n",
+].join("\n");
+for (const [file, sql] of [["dashboard_install.sql",install], ["after_install.sql",after]]) {
+  writeFileSync(new URL("./" + file,import.meta.url),sql);
+  console.log(file,hash(sql));
+}
 writeFileSync(new URL("./dashboard_rehearsal.sql",import.meta.url),dashboard);
 console.log("dashboard_rehearsal.sql",hash(dashboard));
 const trial = [source("./target.sql"), "begin;", source("./baseline.sql"), ...bodies, checks,
-  "comment on schema mixart_private is '" + manifest + "';",
+  stamp,
   "-- Only after a successful rehearsal and separate authorization may the owner replace the final line.",
   "rollback;\n"].join("\n");
 const verify = [source("./target.sql"), "begin read only;", checks,
