@@ -5,6 +5,9 @@
 - [BUSINESS_RULES.md](BUSINESS_RULES.md) — полный тарифный каталог, формулы, состояния, сроки.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — модули и размещение.
 - [DATABASE.md](DATABASE.md) — логическая схема, инварианты и миграции.
+- [ACCESS_MATRIX.md](ACCESS_MATRIX.md) — права сотрудников, клиентов и процессов.
+- [STATE_MACHINE.md](STATE_MACHINE.md) — переходы, деньги и хранение документов.
+- [MIGRATIONS.md](MIGRATIONS.md) — изолированная проверка SQL и восстановление тестовой среды.
 - [DESIGN.md](DESIGN.md) — клиент, оператор, табло, RU/KK.
 - [SECURITY.md](SECURITY.md) — доступ, загрузки, очистка, условия запуска.
 - [TEST_CASES.md](TEST_CASES.md) — ожидаемые сценарии для тестов, не результаты.
