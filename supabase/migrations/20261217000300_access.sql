@@ -27,7 +27,7 @@ alter function validate_manifest() owner to mixart_validator;
 alter function validate_order() owner to mixart_validator;
 revoke create on schema mixart_private from mixart_validator;
 
-grant select on command_receipts,staff,orders,quotes,quote_items,payments,invoices,order_files,order_access to mixart_executor;
+grant select on order_events,command_receipts,staff,orders,quotes,quote_items,payments,invoices,order_files,order_access to mixart_executor;
 grant select(id,state) on upload_sessions to mixart_executor;
 create policy bound_session on upload_sessions for select to mixart_executor
   using (order_id=nullif(current_setting('mixart.target',true),'')::uuid);
@@ -39,7 +39,8 @@ create policy cleanup_target on cleanup_jobs to mixart_executor
   with check (exists (select from order_files f where f.id=file_id));
 -- SELECT FOR SHARE requires an UPDATE grant. WITH CHECK (false) rejects every change.
 grant update(version) on staff to mixart_executor;
-grant update(status,version,ready_at,issued_at,cancelled_at,review_at,review_required,review_reason,
+grant update(refund_reservation_id,refund_hold,late_pending,cleanup_hold_until,cleanup_hold_reason,
+  status,version,ready_at,issued_at,cancelled_at,review_at,review_required,review_reason,
   payment_due_at) on orders to mixart_executor;
 grant update(voided_at,voided_by,void_reason) on invoices to mixart_executor;
 grant update(revoked_at) on order_access to mixart_executor;
@@ -64,10 +65,147 @@ end $$;
 
 -- Only server connections that have verified the Auth session may assume mixart_backend.
 -- Each invocation binds the order independently, including on pooled connections.
+-- Only a fresh TRUE result followed by a successful COMMIT permits one payout.
+-- A lost answer, retry or abandoned reservation requires cash reconciliation.
+create function reserve_refund(k uuid, expected bigint, ticket uuid, amount bigint, via text, reason text)
+returns boolean language plpgsql security definer set search_path = pg_catalog, mixart_private, pg_temp as $$
+declare a uuid; o orders; prev order_events; payload jsonb;
+begin
+  a:=staff_actor();
+  perform set_config('mixart.target',k::text,true);
+  select * into strict o from orders where id=k for update;
+  payload:=jsonb_build_object('amount',amount,'method',via);
+  select * into prev from order_events where order_id=k and id=ticket;
+  if found then
+    if prev.event_type<>'refund_reserved' or prev.staff_id is distinct from a
+       or prev.detail<>payload or prev.reason_code is distinct from reason then
+      raise exception 'reservation conflict' using errcode='23505';
+    end if;
+    return false;
+  end if;
+  if expected is distinct from o.version then raise exception 'stale order' using errcode='40001'; end if;
+  if ticket is null or amount is null or amount<=0 or amount>net_paid(k)
+     or via is null or via not in ('cash','card','kaspi')
+     or reason is null or length(btrim(reason)) not between 1 and 500
+     or o.refund_reservation_id is not null
+     or exists(select from payments where idempotency_key=ticket)
+     or exists(select from cleanup_jobs j join order_files f on f.id=j.file_id
+               where f.order_id=k and j.state='running') then
+    raise exception 'invalid or unavailable refund' using errcode='23514';
+  end if;
+  insert into order_events(id,order_id,order_version,actor_type,staff_id,event_type,reason_code,detail,created_at)
+    values(ticket,k,expected+1,'staff',a,'refund_reserved',reason,payload,clock_timestamp());
+  update orders set version=version+1,refund_reservation_id=ticket where id=k;
+  return true;
+end $$;
+
+-- Recovery after a lost response. Reading this state never authorizes a payout.
+create function pending_refund(k uuid)
+returns table(ticket uuid, requested_by uuid, reserved_at timestamptz,
+              amount bigint, via text, reason text, order_version bigint)
+language plpgsql security definer set search_path = pg_catalog, mixart_private, pg_temp as $$
+begin
+  perform staff_actor();
+  perform set_config('mixart.target',k::text,true);
+  return query select e.id,e.staff_id,e.created_at,(e.detail->>'amount')::bigint,
+    e.detail->>'method',e.reason_code,o.version
+    from orders o join order_events e on e.id=o.refund_reservation_id and e.order_id=o.id
+    where o.id=k and e.event_type='refund_reserved';
+end $$;
+
+create function release_refund(k uuid, expected bigint, ticket uuid, verified_unpaid boolean, reason text)
+returns boolean language plpgsql security definer set search_path = pg_catalog, mixart_private, pg_temp as $$
+declare a uuid; o orders; owner_id uuid;
+begin
+  a:=staff_actor();
+  perform set_config('mixart.target',k::text,true);
+  select * into strict o from orders where id=k for update;
+  if verified_unpaid is not true or nullif(btrim(reason),'') is null or ticket is null then
+    raise exception 'verify that no money was paid' using errcode='23514';
+  end if;
+  select staff_id into strict owner_id from order_events
+    where id=ticket and order_id=k and event_type='refund_reserved';
+  if a<>owner_id then perform staff_actor(true); end if;
+  if exists(select from order_events where order_id=k and event_type='refund_released'
+      and detail->>'ticket'=ticket::text and reason_code=reason and staff_id=a) then return false; end if;
+  if o.version is distinct from expected or ticket is distinct from o.refund_reservation_id then
+    raise exception 'stale reservation' using errcode='40001';
+  end if;
+  update orders set version=version+1,refund_reservation_id=null where id=k;
+  insert into order_events(order_id,order_version,actor_type,staff_id,event_type,reason_code,detail)
+    values(k,expected+1,'staff',a,'refund_released',reason,jsonb_build_object('ticket',ticket));
+  return true;
+end $$;
+
+-- Close before changing the quote pointers. Issue the replacement on the new balance.
+create function close_invoice(k uuid, expected bigint, bill uuid, reason text)
+returns bigint language plpgsql security definer set search_path = pg_catalog, mixart_private, pg_temp as $$
+declare a uuid; o orders;
+begin
+  a:=staff_actor();
+  perform set_config('mixart.target',k::text,true);
+  select * into strict o from orders where id=k for update;
+  if o.version is distinct from expected or o.refund_reservation_id is not null
+     or nullif(btrim(reason),'') is null then
+    raise exception 'invalid closure' using errcode='23514';
+  end if;
+  update invoices set voided_at=clock_timestamp(),voided_by=a,void_reason=reason
+    where id=bill and order_id=k and voided_at is null;
+  if not found then raise exception 'invoice not open' using errcode='23514'; end if;
+  update orders set version=version+1,payment_due_at=null where id=k;
+  insert into order_events(order_id,order_version,actor_type,staff_id,event_type,reason_code,detail)
+    values(k,expected+1,'staff',a,'invoice_closed',reason,jsonb_build_object('invoice',bill));
+  return expected+1;
+end $$;
+
+create function resolve_on_site(k uuid, expected bigint, reason text)
+returns bigint language plpgsql security definer set search_path = pg_catalog, mixart_private, pg_temp as $$
+declare a uuid; o orders;
+begin
+  a:=staff_actor();
+  perform set_config('mixart.target',k::text,true);
+  select * into strict o from orders where id=k for update;
+  if expected is distinct from o.version or o.status<>'accepted'
+     or o.review_reason is distinct from 'on_site_review'
+     or o.preferred_method is null or o.preferred_method not in ('cash','card')
+     or o.refund_reservation_id is not null or o.cleanup_hold_until is not null or o.late_pending
+     or nullif(btrim(reason),'') is null then
+    raise exception 'not an on-site review' using errcode='23514';
+  end if;
+  update orders set version=version+1,review_required=false,review_reason=null,
+    review_at=null,payment_due_at=null where id=k;
+  insert into order_events(order_id,order_version,actor_type,staff_id,event_type,reason_code,detail)
+    values(k,expected+1,'staff',a,'on_site_resolved',reason,jsonb_build_object('old_due',o.payment_due_at));
+  return expected+1;
+end $$;
+
+-- Explicit retention decision, not a refund approval. Time alone never clears a dispute.
+create function finish_retention(k uuid, expected bigint, resolved boolean, reason text)
+returns bigint language plpgsql security definer set search_path = pg_catalog, mixart_private, pg_temp as $$
+declare a uuid; o orders;
+begin
+  a:=staff_actor(true);
+  perform set_config('mixart.target',k::text,true);
+  select * into strict o from orders where id=k for update;
+  if expected is distinct from o.version or o.status<>'cancelled' or resolved is not true
+     or nullif(btrim(reason),'') is null or o.late_pending or o.refund_reservation_id is not null
+     or net_paid(k)<>0 or o.refund_hold or not o.review_required
+     or o.review_reason not in ('cancelled_with_money','retention_review','dispute')
+     or o.cleanup_hold_until>clock_timestamp() then
+    raise exception 'retention review not complete' using errcode='23514';
+  end if;
+  update orders set version=version+1,review_required=false,review_reason=null,review_at=null,
+    cleanup_hold_until=null,cleanup_hold_reason=null where id=k;
+  insert into order_events(order_id,order_version,actor_type,staff_id,event_type,reason_code,detail)
+    values(k,expected+1,'staff',a,'retention_resolved',reason,
+      jsonb_build_object('previous',o.review_reason,'hold',o.cleanup_hold_reason));
+  return expected+1;
+end $$;
+
 create function record_money(
   k uuid, expected bigint, command_id uuid, operation text, amount bigint,
   via text, happened timestamptz, confirmed boolean, reason text default null,
-  reference text default null, bill uuid default null
+  reference text default null, bill uuid default null, reconciled boolean default false
 ) returns uuid language plpgsql security definer set search_path = pg_catalog, mixart_private, pg_temp as $$
 declare a uuid; o orders; p payments; result uuid;
 begin
@@ -86,15 +224,29 @@ begin
     return p.id;
   end if;
   if o.version is distinct from expected then raise exception 'stale order' using errcode='40001'; end if;
+  if operation='refund' then
+    if command_id is null or o.refund_reservation_id is distinct from command_id then
+      raise exception 'reserve refund before payout' using errcode='23514';
+    end if;
+    if not exists(select from order_events where id=command_id and order_id=k and staff_id=a) then
+      if reconciled is not true then raise exception 'manual reconciliation required' using errcode='42501'; end if;
+      perform staff_actor(true);
+    end if;
+  end if;
   insert into payments(order_id,quote_id,invoice_id,event,amount_kzt,method,recorded_by,
                        occurred_at,reason_code,external_ref,idempotency_key)
   values(k,o.accepted_quote_id,bill,operation,amount,via,a,happened,reason,reference,command_id)
   returning id into result;
   if o.status='cancelled' and operation='payment' then
-    update orders set version=version+1,review_required=true,review_reason='late_payment',
+    update orders set version=version+1,late_pending=true,review_required=true,
+      review_reason=case when review_reason='dispute' then review_reason else 'late_payment' end,
       review_at=clock_timestamp() where id=k;
   else
-    update orders set version=version+1 where id=k;
+    update orders set version=version+1,
+      refund_reservation_id=case when operation='refund' then null else refund_reservation_id end,
+      refund_hold=(status in ('accepted','in_progress','ready') and (operation='refund' or refund_hold)
+        and exists(select from quotes where id=o.accepted_quote_id and total_kzt>net_paid(k)))
+      where id=k;
   end if;
   insert into order_events(order_id,order_version,actor_type,staff_id,event_type,payment_id,quote_id)
     values(k,expected+1,'staff',a,operation,result,o.accepted_quote_id);
@@ -165,7 +317,7 @@ begin
   perform set_config('mixart.target',k::text,true);
   select * into strict o from orders where id=k for update;
   local_time:=clock_timestamp() at time zone 'Asia/Almaty';
-  if o.review_required or o.cleanup_hold_until is not null then return false; end if;
+  if o.refund_reservation_id is not null or o.refund_hold or o.review_required or o.cleanup_hold_until is not null then return false; end if;
   if o.status='ready' and o.review_at<=clock_timestamp() then
     action:='uncollected';
   elsif o.status='accepted' and o.payment_due_at is not null and o.payment_due_at<=clock_timestamp()
@@ -225,6 +377,7 @@ begin
   perform set_config('mixart.target',k::text,true);
   return (select object_key from order_files where order_id=k and id=file
           and scan_state='clean' and deletion_state='retained'
+          and exists (select from orders where id=k and not refund_hold and refund_reservation_id is null)
           and exists (select from upload_sessions u where u.id=session_id and u.state='consumed'));
 end $$;
 
@@ -237,11 +390,13 @@ begin
   perform set_config('mixart.target',k::text,true);
   select * into strict o from orders where id=k for update;
   if expected is distinct from o.version or o.status<>'cancelled'
-    or o.review_reason is distinct from 'late_payment' or nullif(btrim(resolution),'') is null then
+    or not o.late_pending or o.refund_reservation_id is not null or nullif(btrim(resolution),'') is null then
     raise exception 'invalid reconciliation' using errcode='23514';
   end if;
   -- Keep document retention on hold even after the financial review.
-  update orders set version=version+1,review_reason='retention_review',review_at=clock_timestamp() where id=k;
+  update orders set version=version+1,late_pending=false,
+    review_reason=case when review_reason='dispute' then review_reason else 'retention_review' end,
+    review_at=clock_timestamp() where id=k;
   insert into order_events(order_id,order_version,actor_type,staff_id,event_type,reason_code)
     values(k,expected+1,'staff',a,'late_reconciled',resolution);
   return expected+1;
@@ -259,7 +414,8 @@ declare f record;
 begin
   for f in select oid::regprocedure as signature,proname from pg_proc
     where pronamespace='mixart_private'::regnamespace
-      and proname in ('record_money','issue_invoice','move_order','process_deadline',
+      and proname in ('record_money','reserve_refund','pending_refund','release_refund','resolve_on_site','finish_retention',
+                      'close_invoice','issue_invoice','move_order','process_deadline',
                       'replace_access','document_key','reconcile_late','check_admin')
   loop
     execute format('alter function %s owner to mixart_executor', f.signature);

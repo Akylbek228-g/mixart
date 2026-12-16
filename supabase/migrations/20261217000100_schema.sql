@@ -86,6 +86,10 @@ create table orders (
   ready_at timestamptz, issued_at timestamptz, cancelled_at timestamptz,
   cleanup_hold_until timestamptz, cleanup_hold_reason text,
   review_required boolean not null default false, review_reason text, review_at timestamptz,
+  -- One exclusive payout permission per order. The event is not a cash movement.
+  refund_reservation_id uuid,
+  refund_hold boolean not null default false,
+  late_pending boolean not null default false,
   anonymized_at timestamptz,
   check (channel<>'online' or preferred_method is not null),
   check ((status='issued')=(issued_at is not null)),
@@ -287,6 +291,9 @@ create table order_events (
   foreign key(order_id,payment_id) references payments(order_id,id),
   check ((actor_type='staff')=(staff_id is not null))
 );
+alter table orders add foreign key(id,refund_reservation_id)
+  references order_events(order_id,id);
+create index open_refunds on orders(refund_reservation_id) where refund_reservation_id is not null;
 create index event_history on order_events(event_type,created_at);
 
 create table notification_tasks (

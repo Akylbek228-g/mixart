@@ -127,16 +127,23 @@ begin
     raise exception 'missing reason';
   exception when check_violation then null; end;
   cmd:=gen_random_uuid();
-  x:=record_money(b,4,cmd,'refund',100,'cash',ts,true,'return','test-ref');
-  if x<>record_money(b,4,cmd,'refund',100,'cash',ts,true,'return','test-ref') then
+  perform reserve_refund(b,4,cmd,100,'cash','return');
+  ts:=clock_timestamp();
+  x:=record_money(b,5,cmd,'refund',100,'cash',ts,true,'return','test-ref');
+  if x<>record_money(b,5,cmd,'refund',100,'cash',ts,true,'return','test-ref') then
     raise exception 'refund replay'; end if;
-  begin perform record_money(b,5,gen_random_uuid(),'refund',100,'cash',ts,true,'return','test-ref');
+  begin
+    cmd:=gen_random_uuid();
+    perform reserve_refund(b,6,cmd,100,'cash','return');
+    perform record_money(b,7,cmd,'refund',100,'cash',clock_timestamp(),true,'return','test-ref');
     raise exception 'duplicate external reference';
   exception when unique_violation then null; end;
-  begin perform record_money(b,5,gen_random_uuid(),'refund',401,'cash',ts,true,'return');
+  begin perform reserve_refund(b,6,gen_random_uuid(),401,'cash','return');
     raise exception 'excess refund';
   exception when check_violation then null; end;
-  perform record_money(b,5,gen_random_uuid(),'refund',400,'cash',ts,true,'return');
+  cmd:=gen_random_uuid();
+  perform reserve_refund(b,6,cmd,400,'cash','return');
+  perform record_money(b,7,cmd,'refund',400,'cash',clock_timestamp(),true,'return');
   perform issue_invoice(c,2,now()-interval '2 days');
   perform issue_invoice(d,2,now()-interval '2 days');
   perform issue_invoice(e,2,now()-interval '2 days');
@@ -204,7 +211,8 @@ begin
   begin perform replace_access(k,k,sha256(uuid_send(gen_random_uuid())),now()+interval '1 hour',true);
     raise exception 'anonymous recovery';
   exception when insufficient_privilege then null; end;
-  perform record_money(k,4,gen_random_uuid(),'refund',1,'cash',clock_timestamp(),true,'full');
+  perform reserve_refund(k,4,k,1,'cash','full');
+  perform record_money(k,5,k,'refund',1,'cash',clock_timestamp(),true,'full');
 end $$;
 reset role;
 set local role mixart_scheduler;

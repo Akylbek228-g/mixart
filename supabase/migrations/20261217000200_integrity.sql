@@ -148,10 +148,19 @@ begin
     raise exception 'invalid operation context' using errcode='23514';
   end if;
   if new.event='refund' then
+    if o.refund_reservation_id is distinct from new.idempotency_key or not exists (
+      select from order_events e where e.order_id=o.id and e.id=o.refund_reservation_id
+      and e.event_type='refund_reserved' and e.reason_code=new.reason_code
+      and (e.detail->>'amount')::bigint=new.amount_kzt and e.detail->>'method'=new.method
+      and new.occurred_at>=e.created_at) then
+      raise exception 'matching payout reservation required' using errcode='23514';
+    end if;
     if new.amount_kzt>balance or new.invoice_id is not null then
       raise exception 'refund exceeds balance or refers to invoice' using errcode='23514';
     end if;
-  elsif not new.late and (o.status<>'accepted' or o.review_required or total is null
+  elsif not new.late and ((o.status<>'accepted' and not
+        (o.status in ('in_progress','ready') and o.refund_hold))
+      or o.review_required or o.refund_reservation_id is not null or total is null
       or new.amount_kzt+balance>total) then
     raise exception 'payment not permitted' using errcode='23514';
   end if;
@@ -169,14 +178,14 @@ declare o orders;
 begin
   if tg_op='DELETE' then raise exception 'invoice history protected'; end if;
   if tg_op='UPDATE' then
-    if old.voided_at is not null or new.voided_at is null or
+    if old.voided_at is not null or new.voided_at is null or nullif(btrim(new.void_reason),'') is null or
        (to_jsonb(old)-array['voided_at','voided_by','void_reason'])<>
        (to_jsonb(new)-array['voided_at','voided_by','void_reason']) then
       raise exception 'invoice immutable' using errcode='23514';
     end if;
   else
     select * into strict o from orders where id=new.order_id for update;
-    if new.issued_by<>staff_actor() or o.status<>'accepted' or o.review_required
+    if o.refund_reservation_id is not null or new.issued_by<>staff_actor() or o.status<>'accepted' or o.review_required
        or new.quote_id<>o.current_quote_id or new.voided_at is not null
        or new.amount_kzt is distinct from
          (select total_kzt-net_paid(o.id) from quotes where id=o.current_quote_id and state='accepted') then
@@ -201,7 +210,27 @@ begin
      is distinct from row(old.id,old.channel,old.created_at,old.board_code) then
     raise exception 'invalid order version or identity' using errcode='23514';
   end if;
+  if (old.current_quote_id,old.accepted_quote_id) is distinct from
+     (new.current_quote_id,new.accepted_quote_id) then
+    if old.refund_reservation_id is not null or exists (
+      select from invoices where order_id=new.id and voided_at is null) then
+      raise exception 'resolve payout and close prior invoice first' using errcode='23514';
+    end if;
+    if old.refund_hold and new.accepted_quote_id is distinct from old.accepted_quote_id
+       and exists(select from quotes where id=new.accepted_quote_id and order_id=new.id
+                  and state='accepted' and total_kzt=net_paid(new.id)) then
+      new.refund_hold:=false;
+    end if;
+  end if;
   if old.status=new.status then return new; end if;
+  if old.refund_reservation_id is not null or new.refund_reservation_id is not null then
+    raise exception 'refund unresolved' using errcode='23514';
+  end if;
+  if new.status='in_progress' and
+     (coalesce(new.scheduled_print_at,new.confirmed_pickup_at,new.requested_pickup_at)
+       at time zone 'Asia/Almaty')::date > (clock_timestamp() at time zone 'Asia/Almaty')::date then
+    raise exception 'before scheduled print day' using errcode='23514';
+  end if;
   if not (case old.status
     when 'new' then new.status in ('needs_clarification','awaiting_approval','accepted','cancelled')
     when 'needs_clarification' then new.status in ('awaiting_approval','cancelled')
@@ -212,7 +241,7 @@ begin
     else false end) then
     raise exception 'invalid status transition' using errcode='23514';
   end if;
-  if new.status in ('in_progress','ready','issued') and (new.review_required or not exists
+  if new.status in ('in_progress','ready','issued') and (new.review_required or new.refund_hold or new.late_pending or not exists
     (select from quotes where id=new.current_quote_id and order_id=new.id and state='accepted'
       and kind='final' and total_kzt=net_paid(new.id))) then
     raise exception 'current approved quote and full payment required' using errcode='23514';
@@ -228,7 +257,12 @@ begin
     new.issued_at:=clock_timestamp(); new.review_at:=null;
   elsif new.status='cancelled' then
     new.cancelled_at:=clock_timestamp();
-    if exists(select from payments where order_id=new.id) then
+    new.refund_hold:=false;
+    if old.review_reason='on_site_review' and not exists(select from payments where order_id=new.id) then
+      new.review_required:=false; new.review_reason:=null; new.review_at:=null;
+    end if;
+    if (not new.review_required or new.review_reason in ('uncollected','on_site_review'))
+       and exists(select from payments where order_id=new.id) then
       new.review_required:=true; new.review_reason:='cancelled_with_money'; new.review_at:=new.cancelled_at;
     end if;
   end if;
@@ -288,18 +322,21 @@ language plpgsql set search_path = pg_catalog, mixart_private, pg_temp as $$
 declare stamp timestamp; due timestamptz;
 begin
   if new.status not in ('issued','cancelled') then return new; end if;
-  if new.review_required or new.cleanup_hold_until is not null then
+  if new.review_required or new.cleanup_hold_until is not null or new.late_pending
+     or new.refund_reservation_id is not null or new.refund_hold
+     or (new.status='cancelled' and net_paid(new.id)<>0) then
     update cleanup_jobs j set state='blocked'
       from order_files f where f.id=j.file_id and f.order_id=new.id
       and j.state in ('pending','retry');
-  elsif old.status<>new.status and (new.status='issued' or not exists
-      (select from payments where order_id=new.id)) then
-    stamp:=coalesce(new.issued_at,new.cancelled_at) at time zone 'Asia/Almaty';
+  elsif old.status<>new.status or old.review_required or old.refund_reservation_id is not null
+        or old.cleanup_hold_until is not null then
+    stamp:=clock_timestamp() at time zone 'Asia/Almaty';
     due:=(stamp::date + time '18:30' + case when stamp::time>time '18:30'
              then interval '1 day' else interval '0' end) at time zone 'Asia/Almaty';
     insert into cleanup_jobs(file_id,due_at)
-      select id,due from order_files where order_id=new.id and deletion_state='retained'
-      on conflict(file_id) do nothing;
+      select id,due from order_files where order_id=new.id and deletion_state in ('retained','queued','failed')
+      on conflict(file_id) do update set state='pending',due_at=excluded.due_at
+        where cleanup_jobs.state='blocked';
   end if;
   return new;
 end $$;
