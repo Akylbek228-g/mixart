@@ -3,6 +3,7 @@
 
 - [REQUIREMENTS.md](REQUIREMENTS.md) — цели, объём V1, функции и критерии пилота.
 - [BUSINESS_RULES.md](BUSINESS_RULES.md) — полный тарифный каталог, формулы, состояния, сроки.
+- [CATALOG.md](CATALOG.md) — первоначальное заполнение услуг, параметры тарифов и локальные проверки.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — модули и размещение.
 - [DATABASE.md](DATABASE.md) — логическая схема, инварианты и миграции.
 - [ACCESS_MATRIX.md](ACCESS_MATRIX.md) — права сотрудников, клиентов и процессов.
