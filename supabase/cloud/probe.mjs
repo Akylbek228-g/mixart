@@ -27,35 +27,40 @@ async function run() {
   }
   const email = "mixart-" + ref + "-" + account + "@example.com";
   async function call(path, token, body, headers={}) {
+    const publicDownload = path.startsWith("/storage/v1/object/public/");
     const res = await fetch("https://" + ref + ".supabase.co" + path,{
       method: body === undefined ? "GET" : "POST",
       signal:AbortSignal.timeout(12000), redirect:"error",
-      headers:{apikey:key, ...(token ? {Authorization:"Bearer "+token} : {}),
+      headers:publicDownload ? {} : {apikey:key, ...(token ? {Authorization:"Bearer "+token} : {}),
         "Content-Type":"application/json",...headers},
       body:body === undefined ? undefined : JSON.stringify(body)
     });
     const data = await res.json().catch(()=>null);
     return {status:res.status,data};
   }
+  const prefix = "audit-"+ref;
+  async function checkDownload(route, token) {
+    stage = "Storage " + route + " download " + (token ? "signed-in" : "guest");
+    const result = await call("/storage/v1/object/"+route+"/mixart-documents/"+prefix+"/probe.txt",token);
+    valid([400,403,404].includes(result.status) &&
+      /not.?found|not.?exist|unauthorized|access.?denied|no.?such.?(key|bucket)/i.test(
+        [result.data?.message,result.data?.error,result.data?.code].join(" ")));
+  }
   async function denied(token) {
+    const actor = token ? "signed-in" : "guest";
     for (const name of ["orders","order_contacts","payments"]) {
-      stage = "Data API private schema " + name;
+      stage = "Data API private schema " + name + " " + actor;
       const r = await call("/rest/v1/"+name+"?select=*&limit=0",token,undefined,
         {"Accept-Profile":"mixart_private"});
       valid(r.status===406 && r.data?.code==="PGRST106");
     }
-    stage = "private RPC";
+    stage = "private RPC " + actor;
     const rpc = await call("/rest/v1/rpc/check_admin",token,{},{"Content-Profile":"mixart_private"});
     valid(rpc.status===406 && rpc.data?.code==="PGRST106");
-    stage = "Storage list";
-    const prefix = "audit-"+ref;
+    stage = "Storage list " + actor;
     const list = await call("/storage/v1/object/list/mixart-documents",token,{prefix:prefix+"/",limit:1});
     valid(list.status===200 && Array.isArray(list.data) && list.data.length===0);
-    stage = "Storage synthetic object";
-    const result = await call("/storage/v1/object/authenticated/mixart-documents/"+prefix+"/probe.txt",token);
-    valid([400,403,404].includes(result.status) &&
-      /not.?found|not.?exist|unauthorized|access.?denied|no.?such.?key/i.test(
-        [result.data?.message,result.data?.error,result.data?.code].join(" ")));
+    await checkDownload("authenticated",token);
   }
   stage = "synthetic sign-in";
   const login=await call("/auth/v1/token?grant_type=password",null,{email,password:env.MIXART_TEST_PASSWORD});
@@ -70,6 +75,7 @@ async function run() {
     if (mode==="api" || ["none","operator","admin"].includes(mode)) {
       await denied(null);
       await denied(token);
+      await checkDownload("public",null);
       console.log("Auth and expected API denials OK. Confirm the canary separately.");
     }
     if (mode==="api") return;

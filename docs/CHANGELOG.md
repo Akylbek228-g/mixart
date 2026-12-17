@@ -1,5 +1,12 @@
 # История проекта Mixart
 
+## 2026-12-17 — этап 1.2.8, подтверждение установки и план интеграционных проверок
+- По отчёту владельца перед установкой mixart-dev рабочее дерево Git было чистым, контрольные суммы трёх SQL-файлов совпали, повторный preflight подтвердил исходное состояние и полномочия. Владелец выполнил dashboard_install.sql и получил `Success. No rows returned.` Точное время установки не сообщалось.
+- Владелец подтвердил через after_install.sql результат DB_OK, вариант mixart-cloud-1.2.4 и совпадение записанных SHA-256 миграций. Получены rls_tables = 17, functions = 26, foreign_keys = 44, mixart_roles = 4, storage_rls = true. У политики mixart_no_browser_objects оба выражения policy_using и policy_check равны `(bucket_id <> 'mixart-documents'::text)`.
+- Владелец создал mixart-documents в Dashboard на тарифе Free, версионирование объектов выключено. Получены bucket_status = PRIVATE_OK, bucket_public = false, limit_bytes = 50000000, allowed_mime_types = null.
+- В [плане проверок](CLOUD_TESTING.md) выделен первый запуск Auth, Data API и Storage без psql. В [probe.mjs](../supabase/cloud/probe.mjs) добавлена проверка публичного скачивания без ключа и уточнена диагностика. Для Supavisor, ролевых проверок, финансов и гонки двух соединений выбран отдельный одноразовый проект. [Инструкция установки](DASHBOARD_INSTALL.md) и [памятка по миграциям](MIGRATIONS.md) отмечают завершённую установку.
+- Локально прошли 20 сценариев с имитацией HTTP и запуска psql, node --check, синтаксическая проверка пяти блоков PowerShell, проверка ссылок и таблиц Markdown, ESLint, TypeScript и git diff --check. В PATH не найден psql. Codex не подключался к облаку, не менял SQL и не выполнял миграции. Реальные интеграционные проверки остаются открытыми.
+
 ## 2026-12-17 — этап 1.2.6, подготовка постоянной установки
 - Владелец выполнил dashboard_rehearsal.sql в mixart-dev. Получены CORE_OK, rls_tables = 17, functions = 26, foreign_keys = 44, mixart_roles = 4. При auth_usage_grant = false, uid_grant = false и storage_owner_rights = false политика получила DDL_OK.
 - Владелец отдельно выполнил after_rollback.sql. Значения baseline_ok, schema_absent, roles_absent, cli_history_absent и storage_rls равны true. Получены object_policies = 0, auth_count = 1, bucket_count = 0, object_count = 0, auth_triggers = 0 и public_relations = 0. Результаты внесены в [облачный протокол](CLOUD_TESTING.md).
